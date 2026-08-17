@@ -1,0 +1,98 @@
+spring:
+  application:
+    name: balance-api
+
+  threads:
+    virtual:
+      enabled: true
+
+  lifecycle:
+    timeout-per-shutdown-phase: 30s
+
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/balance}
+    username: ${DB_USERNAME:balance}
+    password: ${DB_PASSWORD:balance}
+    hikari:
+      pool-name: api-pool
+      maximum-pool-size: ${DB_POOL_SIZE:20}
+      minimum-idle: 5
+      connection-timeout: ${DB_CONNECTION_TIMEOUT_MS:1500}
+      validation-timeout: 2000
+      idle-timeout: 300000
+      max-lifetime: 900000
+      keepalive-time: 120000
+      read-only: true
+      data-source-properties:
+        socketTimeout: ${DB_SOCKET_TIMEOUT_SECONDS:10}
+        connectTimeout: ${DB_CONNECT_TIMEOUT_SECONDS:3}
+        tcpKeepAlive: true
+        ApplicationName: balance-api
+
+  jdbc:
+    template:
+      query-timeout: 5s
+
+server:
+  port: ${SERVER_PORT:8080}
+  shutdown: graceful
+  tomcat:
+    connection-timeout: 5s
+
+app:
+  api:
+    timezone: ${API_TIMEZONE:America/Sao_Paulo}
+    retry-after-seconds: 5
+
+springdoc:
+  api-docs:
+    enabled: ${SWAGGER_ENABLED:true}
+    path: /v3/api-docs
+  swagger-ui:
+    enabled: ${SWAGGER_ENABLED:true}
+    path: /swagger-ui.html
+
+otel:
+  service:
+    name: ${OTEL_SERVICE_NAME:balance-api}
+  logs:
+    exporter: ${OTEL_LOGS_EXPORTER:otlp}
+  metrics:
+    exporter: none
+  traces:
+    exporter: none
+  instrumentation:
+    spring-webmvc:
+      enabled: true
+  exporter:
+    otlp:
+      protocol: http/protobuf
+      endpoint: ${OTEL_EXPORTER_OTLP_ENDPOINT:http://localhost:3100/otlp}
+  resource:
+    attributes:
+      service.namespace: saldos
+      deployment.environment: ${DEPLOY_ENV:local}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus,metrics
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: ${HEALTH_SHOW_DETAILS:when-authorized}
+      group:
+        readiness:
+          include: db
+        liveness:
+          include: ping
+  metrics:
+    tags:
+      application: balance-api
+
+logging:
+  level:
+    root: INFO
+    br.com.itau.balance: ${LOG_LEVEL_APP:INFO}

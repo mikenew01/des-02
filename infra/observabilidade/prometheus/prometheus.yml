@@ -1,0 +1,26 @@
+global:
+  scrape_interval: 5s
+  evaluation_interval: 15s
+  external_labels:
+    environment: local
+
+scrape_configs:
+  - job_name: balance-api
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["balance-api:8080"]
+        labels:
+          application: balance-api
+          service_name: balance-api
+
+  - job_name: balance-consumer
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["balance-consumer:8081"]
+        labels:
+          application: balance-consumer
+          service_name: balance-consumer
+
+  - job_name: loki
+    static_configs:
+      - targets: ["loki:3100"]

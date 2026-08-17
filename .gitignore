@@ -1,0 +1,17 @@
+*.pdf
+saldos*.zip
+saldos_extract/
+
+plano_desenvolvimento_v*.md
+plano*.md
+!README.md
+
+target/
+.idea/
+*.iml
+.vscode/
+.DS_Store
+
+node_modules/
+dist/
+*.tsbuildinfo

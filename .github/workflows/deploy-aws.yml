@@ -1,0 +1,167 @@
+name: Deploy AWS
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Ambiente de destino
+        required: true
+        default: staging
+        type: choice
+        options:
+          - staging
+          - production
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: deploy-${{ github.event_name == 'workflow_dispatch' && inputs.environment || 'staging' }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Publicar na AWS
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_branch == 'main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment:
+      name: ${{ github.event_name == 'workflow_dispatch' && inputs.environment || 'staging' }}
+      url: ${{ steps.stack.outputs.api_url }}
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION || 'sa-east-1' }}
+      PROJECT_NAME: ${{ vars.AWS_PROJECT_NAME || 'balance-service' }}
+      DEPLOY_ENV: ${{ github.event_name == 'workflow_dispatch' && inputs.environment || 'staging' }}
+      DEPLOY_SHA: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
+      NAT_GATEWAY_MODE: ${{ vars.NAT_GATEWAY_MODE || 'single' }}
+      DB_INSTANCE_CLASS: ${{ vars.DB_INSTANCE_CLASS || 'db.t4g.small' }}
+      DB_ENGINE_VERSION: ${{ vars.DB_ENGINE_VERSION || '16.6' }}
+      DB_MULTI_AZ: ${{ vars.DB_MULTI_AZ || 'false' }}
+      DB_DELETION_PROTECTION: ${{ vars.DB_DELETION_PROTECTION || 'false' }}
+      API_DESIRED_COUNT: ${{ vars.API_DESIRED_COUNT || '2' }}
+      CONSUMER_DESIRED_COUNT: ${{ vars.CONSUMER_DESIRED_COUNT || '2' }}
+      FRONTEND_DESIRED_COUNT: ${{ vars.FRONTEND_DESIRED_COUNT || '2' }}
+    steps:
+      - name: Baixar exatamente o commit aprovado
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ env.DEPLOY_SHA }}
+
+      - name: Validar configuracao obrigatoria
+        env:
+          DEPLOY_ROLE_ARN: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          CLOUDFORMATION_ROLE_ARN: ${{ vars.AWS_CLOUDFORMATION_ROLE_ARN }}
+        run: |
+          test -n "$DEPLOY_ROLE_ARN"
+          test -n "$CLOUDFORMATION_ROLE_ARN"
+          [[ "$PROJECT_NAME" =~ ^[a-z][a-z0-9-]{2,14}$ ]]
+          [[ "$DEPLOY_ENV" =~ ^[a-z][a-z0-9-]{1,9}$ ]]
+
+      - name: Assumir papel temporario por OIDC
+        uses: aws-actions/configure-aws-credentials@v5
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          role-session-name: github-${{ github.run_id }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Validar o template CloudFormation
+        run: >-
+          aws cloudformation validate-template
+          --template-body file://infra/aws/platform.yml
+
+      - name: Autenticar no Amazon ECR
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Construir e publicar imagens imutaveis
+        env:
+          ECR_REGISTRY: ${{ steps.ecr.outputs.registry }}
+        run: |
+          API_IMAGE="$ECR_REGISTRY/$PROJECT_NAME/api:$DEPLOY_SHA"
+          CONSUMER_IMAGE="$ECR_REGISTRY/$PROJECT_NAME/consumer:$DEPLOY_SHA"
+          FRONTEND_IMAGE="$ECR_REGISTRY/$PROJECT_NAME/frontend:$DEPLOY_SHA"
+
+          if ! aws ecr describe-images --repository-name "$PROJECT_NAME/api" --image-ids imageTag="$DEPLOY_SHA" >/dev/null 2>&1; then
+            docker build --pull --platform linux/amd64 -t "$API_IMAGE" api
+            docker push "$API_IMAGE"
+          fi
+
+          if ! aws ecr describe-images --repository-name "$PROJECT_NAME/consumer" --image-ids imageTag="$DEPLOY_SHA" >/dev/null 2>&1; then
+            docker build --pull --platform linux/amd64 -t "$CONSUMER_IMAGE" consumer
+            docker push "$CONSUMER_IMAGE"
+          fi
+
+          if ! aws ecr describe-images --repository-name "$PROJECT_NAME/frontend" --image-ids imageTag="$DEPLOY_SHA" >/dev/null 2>&1; then
+            docker build --pull --platform linux/amd64 -t "$FRONTEND_IMAGE" frontend
+            docker push "$FRONTEND_IMAGE"
+          fi
+
+          echo "API_IMAGE=$API_IMAGE" >> "$GITHUB_ENV"
+          echo "CONSUMER_IMAGE=$CONSUMER_IMAGE" >> "$GITHUB_ENV"
+          echo "FRONTEND_IMAGE=$FRONTEND_IMAGE" >> "$GITHUB_ENV"
+
+      - name: Aplicar infraestrutura e revisoes ECS
+        run: |
+          aws cloudformation deploy \
+            --stack-name "$PROJECT_NAME-$DEPLOY_ENV" \
+            --template-file infra/aws/platform.yml \
+            --role-arn "${{ vars.AWS_CLOUDFORMATION_ROLE_ARN }}" \
+            --capabilities CAPABILITY_NAMED_IAM \
+            --no-fail-on-empty-changeset \
+            --parameter-overrides \
+              ProjectName="$PROJECT_NAME" \
+              EnvironmentName="$DEPLOY_ENV" \
+              ApiImageUri="$API_IMAGE" \
+              ConsumerImageUri="$CONSUMER_IMAGE" \
+              FrontendImageUri="$FRONTEND_IMAGE" \
+              NatGatewayMode="$NAT_GATEWAY_MODE" \
+              DatabaseInstanceClass="$DB_INSTANCE_CLASS" \
+              DatabaseEngineVersion="$DB_ENGINE_VERSION" \
+              DatabaseMultiAz="$DB_MULTI_AZ" \
+              DatabaseDeletionProtection="$DB_DELETION_PROTECTION" \
+              ApiDesiredCount="$API_DESIRED_COUNT" \
+              ConsumerDesiredCount="$CONSUMER_DESIRED_COUNT" \
+              FrontendDesiredCount="$FRONTEND_DESIRED_COUNT" \
+            --tags project="$PROJECT_NAME" environment="$DEPLOY_ENV" commit="$DEPLOY_SHA"
+
+      - name: Obter URL publicada
+        id: stack
+        run: |
+          API_URL=$(aws cloudformation describe-stacks \
+            --stack-name "$PROJECT_NAME-$DEPLOY_ENV" \
+            --query 'Stacks[0].Outputs[?OutputKey==`ApiUrl`].OutputValue | [0]' \
+            --output text)
+          test -n "$API_URL"
+          echo "api_url=$API_URL" >> "$GITHUB_OUTPUT"
+          echo "API_URL=$API_URL" >> "$GITHUB_ENV"
+
+      - name: Smoke test da revisao promovida
+        run: |
+          curl --fail --silent --show-error \
+            --retry 12 --retry-delay 10 --retry-all-errors \
+            "$API_URL/actuator/health/readiness"
+          curl --fail --silent --show-error \
+            --retry 12 --retry-delay 10 --retry-all-errors \
+            "$API_URL/healthz"
+          curl --fail --silent --show-error \
+            "$API_URL/api/balances?page=0&size=15" >/dev/null
+
+      - name: Registrar resumo da implantacao
+        run: |
+          {
+            echo "## Implantacao concluida"
+            echo "- Ambiente: \`$DEPLOY_ENV\`"
+            echo "- Commit: \`$DEPLOY_SHA\`"
+            echo "- Interface: $API_URL"
+            echo "- API REST: $API_URL/balances"
+            echo "- Estrategia da API: canary 10%, promocao apos 5 minutos"
+            echo "- Estrategia do consumer: rolling com circuit breaker e rollback"
+            echo "- Estrategia do frontend: rolling com circuit breaker e rollback"
+          } >> "$GITHUB_STEP_SUMMARY"
