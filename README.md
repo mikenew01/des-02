@@ -146,6 +146,14 @@ TOTAL_TRANSACTIONS=20000 TOTAL_ACCOUNTS=1000 docker compose up --build
 
 ## Interface web
 
+![Consulta de saldos no frontend: catálogo, filtro por saldo mínimo, paginação, detalhe da conta e consulta direta pelo UUID](docs/evidencias/demo-frontend.gif)
+
+A gravação acima é a stack local em execução, sem edição: 21.000 contas já ingeridas, o filtro de saldo
+mínimo reduzindo o catálogo para 2.307 registros, a navegação entre páginas, a abertura do detalhe de uma
+conta e, no fim, a consulta direta pelo UUID. O mesmo conteúdo em vídeo, com a nitidez preservada, está em
+[`docs/evidencias/demo-frontend.mp4`](docs/evidencias/demo-frontend.mp4) — o GIF existe porque é o único
+formato que o GitHub reproduz embutido no README.
+
 Abro <http://localhost:8082> depois que o serviço `frontend` estiver saudável. Na página inicial eu:
 
 1. informo somente o `ID da conta` e aciono `Aplicar filtros` para uma consulta exata;
@@ -164,6 +172,38 @@ Para conferir somente a interface e o proxy:
 curl http://localhost:8082/healthz
 curl 'http://localhost:8082/api/balances?page=0&size=15'
 ```
+
+### Como a demonstração é regravada
+
+A gravação não é screencast manual: é um roteiro Playwright que sobe um Chromium, executa o fluxo de
+consulta contra a stack em execução e grava o vídeo. Com o Compose no ar:
+
+```bash
+cd frontend
+npx playwright install chromium   # uma vez, baixa o navegador
+npm run demo:video                # gera e2e/saida/*.webm
+```
+
+O roteiro está em [`frontend/e2e/gravar-demo.mjs`](frontend/e2e/gravar-demo.mjs). Ele injeta um ponteiro
+visível na página, porque o Playwright não desenha o cursor no vídeo e sem ele os campos parecem preencher
+sozinhos. A conta aberta no detalhe não é fixa: o roteiro lê o `aria-label` da primeira linha do resultado
+e reutiliza esse UUID na consulta direta, então a demonstração continua válida com qualquer massa de dados.
+
+A conversão para os arquivos publicados usa `ffmpeg`:
+
+```bash
+ffmpeg -i e2e/saida/*.webm -vf "scale=1280:-2,fps=25" -c:v libx264 -preset slow -crf 26 \
+       -pix_fmt yuv420p -movflags +faststart ../docs/evidencias/demo-frontend.mp4
+
+ffmpeg -i e2e/saida/*.webm -vf "fps=8,scale=760:-1:flags=lanczos,palettegen=stats_mode=diff:max_colors=96" \
+       /tmp/palette.png
+ffmpeg -i e2e/saida/*.webm -i /tmp/palette.png \
+       -lavfi "fps=8,scale=760:-1:flags=lanczos[x];[x][1:v]paletteuse=dither=bayer:bayer_scale=5" \
+       ../docs/evidencias/demo-frontend.gif
+```
+
+O GIF fica em 4,4 MB nesses parâmetros. A 900 px e 10 fps passaria de 8 MB, o que torna o README lento de
+abrir sem ganho real de leitura — os UUIDs e os valores continuam legíveis a 760 px.
 
 ## Teste determinístico com AWS CLI
 
